@@ -1,0 +1,64 @@
+# My-aiMyAI/
+├── app/
+│   ├── build.gradle.kts
+│   ├── proguard-rules.pro
+│   └── src/
+│       └── main/
+│           ├── AndroidManifest.xml
+│           │
+│           ├── java/com/example/myai/
+│           │   ├── MainActivity.kt
+│           │   │
+│           │   ├── data/
+│           │   │   └── api/
+│           │   │       └── GeminiApiService.kt
+│           │   │
+│           │   ├── model/
+│           │   │   ├── ChatMessage.kt
+│           │   │   └── AiModel.kt
+│           │   │
+│           │   ├── ui/
+│           │   │   ├── ChatScreen.kt
+│           │   │   ├── MessageBubble.kt
+│           │   │   ├── InputBar.kt
+│           │   │   └── SettingsScreen.kt
+│           │   │
+│           │   └── viewmodel/
+│           │       └── ChatViewModel.kt
+│           │
+│           └── res/
+│               ├── drawable/
+│               ├── mipmap/
+│               └── values/
+│                   ├── colors.xml
+│                   ├── strings.xml
+│                   └── themes.xml
+│
+├── build.gradle.kts
+├── settings.gradle.kts
+├── gradle.properties
+└── gradlew
+My AI Model
+✓ Gemini 3.5 Flash
+  Gemini 3.1 Pro
+  Gemini 3.1 Flash LiteSettings
+
+API Key
+[ Rashid..  ]
+Model
+[ Gemini 3.5 Flash       > ]
+Language
+[ Hindi / English        > ]
+
+About My AI
+Version 1.0User message
+     ↓
+ChatViewModel
+     ↓
+GeminiApiService
+     ↓
+Gemini API
+     ↓
+Streaming response
+     ↓
+MessageBubble
