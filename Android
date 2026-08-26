@@ -1,0 +1,275 @@
+# My-aipackage com.example.data.api
+
+import android.util.Log
+import com.example.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+data class ApiMessage(
+    val role: String, // "user" or "model"
+    val text: String,
+    val inlineData: InlineAttachment? = null
+)
+
+data class InlineAttachment(
+    val mimeType: String,
+    val base64Data: String
+)
+
+class GeminiApiService {
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    companion object {
+        private const val TAG = "GeminiApiService"
+        private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+
+        val AVAILABLE_MODELS = listOf(
+            ModelInfo(
+                id = "gemini-3.5-flash",
+                displayName = "Gemini 3.5 Flash",
+                tagline = "तेज़ और स्मार्ट (Fast & Smart)",
+                isDefault = true
+            ),
+            ModelInfo(
+                id = "gemini-3.1-pro-preview",
+                displayName = "Gemini 3.1 Pro",
+                tagline = "गहन विचार व कोडिंग (Deep Reasoning)",
+                isDefault = false
+            ),
+            ModelInfo(
+                id = "gemini-3.1-flash-lite-preview",
+                displayName = "Gemini 3.1 Flash Lite",
+                tagline = "अल्ट्रा फ़ास्ट (Ultra Fast)",
+                isDefault = false
+            )
+        )
+    }
+
+    data class ModelInfo(
+        val id: String,
+        val displayName: String,
+        val tagline: String,
+        val isDefault: Boolean = false
+    )
+
+    private fun getApiKey(): String {
+        return try {
+            BuildConfig.GEMINI_API_KEY
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    fun isApiKeyConfigured(): Boolean {
+        val key = getApiKey()
+        return key.isNotBlank() && key != "MY_GEMINI_API_KEY"
+    }
+
+    private fun buildRequestBody(messages: List<ApiMessage>): JSONObject {
+        val contentsArray = JSONArray()
+
+        for (msg in messages) {
+            val contentObj = JSONObject()
+            contentObj.put("role", if (msg.role == "assistant") "model" else msg.role)
+
+            val partsArray = JSONArray()
+
+            // If there's an image or inline data attachment
+            if (msg.inlineData != null) {
+                val inlineDataObj = JSONObject()
+                inlineDataObj.put("mimeType", msg.inlineData.mimeType)
+                inlineDataObj.put("data", msg.inlineData.base64Data)
+
+                val partObj = JSONObject()
+                partObj.put("inlineData", inlineDataObj)
+                partsArray.put(partObj)
+            }
+
+            // Text part
+            if (msg.text.isNotBlank()) {
+                val textPartObj = JSONObject()
+                textPartObj.put("text", msg.text)
+                partsArray.put(textPartObj)
+            }
+
+            contentObj.put("parts", partsArray)
+            contentsArray.put(contentObj)
+        }
+
+        val requestObj = JSONObject()
+        requestObj.put("contents", contentsArray)
+
+        // System Instruction
+        val systemInstruction = JSONObject()
+        val sysParts = JSONArray()
+        val sysPart = JSONObject()
+        sysPart.put(
+            "text",
+            "You are 'My AI', a highly intelligent, empathetic, creative, and polite AI assistant created to assist users in Hindi (हिन्दी), English, and Hinglish seamlessly. " +
+                    "Format answers with clear, beautiful Markdown: use bold headings, numbered lists, bullet points, and code blocks with language indicators where appropriate. " +
+                    "Be helpful, informative, and courteous."
+        )
+        sysParts.put(sysPart)
+        systemInstruction.put("parts", sysParts)
+        requestObj.put("systemInstruction", systemInstruction)
+
+        // Generation Config
+        val genConfig = JSONObject()
+        genConfig.put("temperature", 0.7)
+        genConfig.put("topP", 0.95)
+        genConfig.put("topK", 40)
+        requestObj.put("generationConfig", genConfig)
+
+        return requestObj
+    }
+
+    fun streamGenerateContent(
+        messages: List<ApiMessage>,
+        model: String = "gemini-3.5-flash",
+        customApiKey: String? = null
+    ): Flow<String> = flow {
+        val apiKey = if (!customApiKey.isNullOrBlank()) customApiKey else getApiKey()
+
+        if (apiKey.isBlank() || apiKey == "MY_GEMINI_API_KEY") {
+            throw IllegalStateException("API कुंजी (API Key) उपलब्ध नहीं है। कृपया AI Studio Secrets या Settings में Gemini API Key जोड़ें।")
+        }
+
+        val url = "$BASE_URL/$model:streamGenerateContent?alt=sse&key=$apiKey"
+        val payload = buildRequestBody(messages).toString()
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        val requestBody = payload.toRequestBody(mediaType)
+
+        val request = Request.Builder()
+            .url(url)
+            .post(requestBody)
+            .header("Content-Type", "application/json")
+            .build()
+
+        val response = client.newCall(request).execute()
+
+        if (!response.isSuccessful) {
+            val errorBody = response.body?.string() ?: ""
+            Log.e(TAG, "Gemini API Error (${response.code}): $errorBody")
+            val userMsg = parseErrorMessage(response.code, errorBody)
+            throw Exception(userMsg)
+        }
+
+        val responseBody = response.body ?: throw Exception("AI से कोई डेटा प्राप्त नहीं हुआ।")
+        val reader = BufferedReader(InputStreamReader(responseBody.byteStream(), Charsets.UTF_8))
+
+        try {
+            var line: String?
+            while (reader.readLine().also { line = it } != null) {
+                val currentLine = line?.trim() ?: continue
+                if (currentLine.startsWith("data:")) {
+                    val jsonStr = currentLine.removePrefix("data:").trim()
+                    if (jsonStr.isNotBlank() && jsonStr != "[DONE]") {
+                        try {
+                            val jsonObj = JSONObject(jsonStr)
+                            val candidates = jsonObj.optJSONArray("candidates")
+                            if (candidates != null && candidates.length() > 0) {
+                                val candidate = candidates.getJSONObject(0)
+                                val content = candidate.optJSONObject("content")
+                                val parts = content?.optJSONArray("parts")
+                                if (parts != null && parts.length() > 0) {
+                                    val part = parts.getJSONObject(0)
+                                    val text = part.optString("text", "")
+                                    if (text.isNotEmpty()) {
+                                        emit(text)
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to parse chunk: $jsonStr", e)
+                        }
+                    }
+                }
+            }
+        } finally {
+            reader.close()
+            response.close()
+        }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun generateContentOnce(
+        messages: List<ApiMessage>,
+        model: String = "gemini-3.5-flash",
+        customApiKey: String? = null
+    ): String = withContext(Dispatchers.IO) {
+        val apiKey = if (!customApiKey.isNullOrBlank()) customApiKey else getApiKey()
+
+        if (apiKey.isBlank() || apiKey == "MY_GEMINI_API_KEY") {
+            throw IllegalStateException("API कुंजी (API Key) उपलब्ध नहीं है।")
+        }
+
+        val url = "$BASE_URL/$model:generateContent?key=$apiKey"
+        val payload = buildRequestBody(messages).toString()
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        val requestBody = payload.toRequestBody(mediaType)
+
+        val request = Request.Builder()
+            .url(url)
+            .post(requestBody)
+            .header("Content-Type", "application/json")
+            .build()
+
+        val response = client.newCall(request).execute()
+        val responseBody = response.body?.string() ?: ""
+
+        if (!response.isSuccessful) {
+            throw Exception(parseErrorMessage(response.code, responseBody))
+        }
+
+        val jsonObj = JSONObject(responseBody)
+        val candidates = jsonObj.optJSONArray("candidates")
+        if (candidates != null && candidates.length() > 0) {
+            val candidate = candidates.getJSONObject(0)
+            val content = candidate.optJSONObject("content")
+            val parts = content?.optJSONArray("parts")
+            if (parts != null && parts.length() > 0) {
+                return@withContext parts.getJSONObject(0).optString("text", "")
+            }
+        }
+        return@withContext "AI से कोई जवाब प्राप्त नहीं हुआ।"
+    }
+
+    private fun parseErrorMessage(code: Int, errorBody: String): String {
+        return when (code) {
+            400 -> "अमान्य अनुरोध (Invalid Request)। कृपया इनपुट या फ़ाइल की जांच करें।"
+            401, 403 -> "API Key अमान्य है या अनुमति नहीं है। कृपया सही Gemini API Key सेट करें।"
+            429 -> "दर सीमा (Rate Limit) समाप्त हो गई है। कृपया थोड़ी देर बाद पुनः प्रयास करें।"
+            500, 503 -> "Gemini AI सर्वर अस्थायी रूप से व्यस्त है। कृपया थोड़ी देर बाद पुनः प्रयास करें।"
+            else -> {
+                try {
+                    val obj = JSONObject(errorBody)
+                    val errorObj = obj.optJSONObject("error")
+                    val message = errorObj?.optString("message")
+                    if (!message.isNullOrBlank()) {
+                        "AI त्रुटि: $message"
+                    } else {
+                        "AI से जवाब प्राप्त नहीं हो सका। कृपया दोबारा प्रयास करें।"
+                    }
+                } catch (e: Exception) {
+                    "AI से जवाब प्राप्त नहीं हो सका। कृपया दोबारा प्रयास करें।"
+                }
+            }
+        }
+    }
+}
